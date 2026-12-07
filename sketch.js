@@ -4330,10 +4330,16 @@ function logDegreeHistogram(label) {
 }
 
 function runOverpassQuery(query, onSuccess, onError) {
-   const endpoints = [
+     const endpoints = [
     "https://overpass.private.coffee/api/interpreter",
     "https://maps.vk.com/osm/tools/overpass/api/interpreter"
   ];
+
+  // Try the North America server first for trips in the lower 48.
+  if (mapminlat >= 24 && mapmaxlat <= 50 &&
+      mapminlon >= -125 && mapmaxlon <= -66) {
+    endpoints.unshift("https://ovp.dresel.systems/api-na/interpreter");
+  }
 
   const requestTimeoutMs = 60000;
 
