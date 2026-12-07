@@ -4330,10 +4330,9 @@ function logDegreeHistogram(label) {
 }
 
 function runOverpassQuery(query, onSuccess, onError) {
-  const endpoints = [
-    "https://overpass-api.de/api/interpreter",
-    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter"
+   const endpoints = [
+    "https://overpass.private.coffee/api/interpreter",
+    "https://maps.vk.com/osm/tools/overpass/api/interpreter"
   ];
 
   const requestTimeoutMs = 60000;
