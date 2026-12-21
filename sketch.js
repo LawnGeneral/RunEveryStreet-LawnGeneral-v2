@@ -845,7 +845,9 @@ function drawMapLegend() {
     text('History unavailable', x+14, y+42);
   }
   sample(65,'Optional path','#10b981',true);
-  fill('#ff6262'); ellipse(x+28, y+89, 7,7);
+  selectableNodeStyle();
+  ellipse(x+28, y+89, 7,7);
+  noStroke();
   fill('#fff'); text('Selectable node',x+52,y+89);
   fill('#22c55e'); stroke('#fff'); strokeWeight(1); ellipse(x+28, y+112, 10,10);
   noStroke(); fill('#fff'); text('Start point',x+52,y+112);
@@ -1546,7 +1548,7 @@ if (loadRoadsButton) {
       // 🔎 DIAGNOSTIC #1: graph degrees right after ingest
       logDegreeHistogram("after overpass ingest");
 
-      showMessage("Click a red node to set Start");
+      showMessage("Click a node to set Start");
 
       // Force immediate draw (prevents “roads appear only after zoom”)
       redraw();
@@ -1564,6 +1566,12 @@ if (loadRoadsButton) {
       setMode(choosemapmode);
     }
   );
+}
+
+function selectableNodeStyle() {
+  fill('#334155');
+  stroke('#ffffff');
+  strokeWeight(1);
 }
 
 function showNodes() {
@@ -1604,6 +1612,7 @@ function showNodes() {
     mode === trimmodemode ||
     mode === connectorMode
   ) {
+    selectableNodeStyle();
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
 
@@ -1625,10 +1634,8 @@ function showNodes() {
         continue;
       }
 
-      // Draw each available node in red
-      fill(255, 0, 0, 150);
-      noStroke();
-      ellipse(pix[0], pix[1], 6, 6);
+      // Keep the green start marker visible without changing hit testing.
+      if (n !== startnode) ellipse(pix[0], pix[1], 6, 6);
 
       // Find the closest node while choosing either:
       // - the normal start node
@@ -3405,7 +3412,7 @@ function handleConnectorNodeClick() {
   }
 
   if (!closestNode) {
-    showMessage("Click closer to a red node.");
+    showMessage("Click closer to a node.");
     return;
   }
 
@@ -3534,7 +3541,7 @@ if (mode === downloadGPXmode) {
 
   if (mouseX > btnX && mouseX < btnX + btnW && mouseY > btnY && mouseY < btnY + btnH) {
     if (!startnode) {
-      showMessage("Click a red node to set Start first!");
+      showMessage("Click a node to set Start first!");
       return;
     }
 
@@ -3655,7 +3662,7 @@ precomputeDistToStart();
       redraw();
       openlayersmap.render();
     } else {
-      showMessage("No node close enough—zoom in and click nearer a red dot.");
+      showMessage("No node close enough—zoom in and click nearer a node.");
     }
     return;
   }
@@ -4044,7 +4051,7 @@ function keyPressed() {
 
     setMode(connectorMode);
 
-    showMessage("Connector mode: choose the first red node.");
+    showMessage("Connector mode: choose the first node.");
 
     redraw();
     openlayersmap.render();
