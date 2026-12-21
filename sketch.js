@@ -31,6 +31,13 @@ async function loadLifeMapGrid() {
     }
 
     lifeMapLoaded = true;
+    // An unusually fast road response can beat the history download.
+    for (const e of edges) {
+      if (e.isOptionalConnector) continue;
+      e.traveled = isLifeMapEdgeVisited(e);
+      e.newRoadValue = e.traveled ? 0 : e.distance;
+    }
+    if (edges.length) redraw();
 
     console.log(
       "LifeMap loaded:",
@@ -812,67 +819,36 @@ function renderUIOverlays() {
 }
 
 function drawMapLegend() {
-  const boxW = 175;
-  const boxH = 126;
-  const x = Math.max(10, width - boxW - 14);
-  const y = Math.max(10, height - boxH - 14);
-
+  const x = Math.max(10, width - 175), y = Math.max(10, height - 166);
   push();
   colorMode(RGB);
-
-  // Background
-  fill(0, 0, 0, 185);
-  stroke(255, 255, 255, 90);
-  strokeWeight(1);
-  rect(x, y, boxW, boxH, 8);
-
-  // Title
-  fill(255);
   noStroke();
+  fill('#132131');
+  rect(x, y, 160, 132, 10);
   textAlign(LEFT, CENTER);
-  textStyle(BOLD);
   textSize(12);
-  text("MAP LEGEND", x + 14, y + 17);
-
-  textStyle(NORMAL);
-  textSize(12);
-
-  // Purple selected roads
-  stroke(125, 70, 255, 190);
-  strokeWeight(4);
-  line(x + 14, y + 42, x + 38, y + 42);
-
-  noStroke();
-  fill(255);
-  text("Selected roads", x + 48, y + 42);
-
-  // Cyan unrun roads
-  stroke(0, 230, 255, 180);
-  strokeWeight(6);
-  line(x + 14, y + 65, x + 38, y + 65);
-
-  noStroke();
-  fill(255);
-  text("Unrun roads", x + 48, y + 65);
-
-  // Red selectable node
-  fill(255, 0, 0, 190);
-  noStroke();
-  ellipse(x + 26, y + 88, 8, 8);
-
-  fill(255);
-  text("Selectable node", x + 48, y + 88);
-
-  // Green start point
-  fill(0, 255, 0);
-  stroke(255);
-  strokeWeight(1);
-  ellipse(x + 26, y + 111, 11, 11);
-
-  noStroke();
-  fill(255);
-  text("Start point", x + 48, y + 111);
-
+  function sample(offset, label, color, dashed = false) {
+    stroke(color);
+    strokeWeight(streetInk.width);
+    if (dashed) drawingContext.setLineDash([5,5]);
+    line(x+15, y+offset, x+41, y+offset);
+    drawingContext.setLineDash([]);
+    noStroke();
+    fill('#f8fafc');
+    text(label, x+52, y+offset);
+  }
+  if (lifeMapLoaded) {
+    sample(19,'Already run',streetInk.run);
+    sample(42,'Unrun',streetInk.unrun);
+  } else {
+    sample(19,'Roads','#94a3b8');
+    text('History unavailable', x+14, y+42);
+  }
+  sample(65,'Optional path','#10b981',true);
+  fill('#ff6262'); ellipse(x+28, y+89, 7,7);
+  fill('#fff'); text('Selectable node',x+52,y+89);
+  fill('#22c55e'); stroke('#fff'); strokeWeight(1); ellipse(x+28, y+112, 10,10);
+  noStroke(); fill('#fff'); text('Start point',x+52,y+112);
   pop();
 }
 
@@ -1273,6 +1249,19 @@ function addAutomaticPathRoadHops(
   return hopCount;
 }
 
+// Same eligibility rules for discovery and for building the running graph.
+const namedRoadFilter = `
+    ["highway"]
+    ["name"]
+    ["highway"!~"^(bridleway|bus_guideway|bus_stop|busway|construction|corridor|cycleway|elevator|escape|footway|motorway|motorway_junction|motorway_link|path|platform|proposed|raceway|razed|rest_area|services|steps|via_ferrata)$"]
+    ["access"!~"^(no|customers|permit|private)$"]
+    ["indoor"!~"^(area|column|corridor|door|level|room|wall|yes)$"]
+    ["service"!~"^(drive-through|driveway|parking_aisle)$"]
+    ["foot"!~"no"]
+    ["area"!~"yes"]
+    ["motorroad"!~"yes"]
+    ["toll"!~"yes"];`;
+
 function getOverpassData() {
   // Require a completed polygon.
   if (roadAreaDrawInteraction) {
@@ -1361,16 +1350,7 @@ let overpassquery = `
 [out:xml][timeout:30];
 (
   way(${dataminlat},${dataminlon},${datamaxlat},${datamaxlon})
-    ["highway"]
-    ["name"]
-    ["highway"!~"^(bridleway|bus_guideway|bus_stop|busway|construction|corridor|cycleway|elevator|escape|footway|motorway|motorway_junction|motorway_link|path|platform|proposed|raceway|razed|rest_area|services|steps|via_ferrata)$"]
-    ["access"!~"^(no|customers|permit|private)$"]
-    ["indoor"!~"^(area|column|corridor|door|level|room|wall|yes)$"]
-    ["service"!~"^(drive-through|driveway|parking_aisle)$"]
-    ["foot"!~"no"]
-    ["area"!~"yes"]
-    ["motorroad"!~"yes"]
-    ["toll"!~"yes"];
+    ${namedRoadFilter}
 
   ${optionalPathQuery}
 );
@@ -1850,136 +1830,266 @@ function drawManualConnectorPreview() {
   pop();
 }
 
-function showEdges() {
-  let closestedgetomousedist = Infinity;
+// One palette for the planner, legend and drive-time preview.
+const streetInk = { run: '#2065b4', unrun: '#e36112', unknown: '#64748b', width: 4 };
 
-  for (let i = 0; i < edges.length; i++) {
-    const e = edges[i];
-
-    const isOptionalConnector =
-      e.isOptionalConnector === true;
-
-    // Optional paths and footways are green and dashed.
-    if (isOptionalConnector) {
-      const fromCoord =
-        ol.proj.fromLonLat([
-          e.from.lon,
-          e.from.lat
-        ]);
-
-      const toCoord =
-        ol.proj.fromLonLat([
-          e.to.lon,
-          e.to.lat
-        ]);
-
-      const fromPixel =
-        openlayersmap.getPixelFromCoordinate(
-          fromCoord
-        );
-
-      const toPixel =
-        openlayersmap.getPixelFromCoordinate(
-          toCoord
-        );
-
-      if (fromPixel && toPixel) {
-        push();
-        colorMode(RGB);
-        stroke(16, 185, 129, 220);
-        strokeWeight(4);
-        noFill();
-
-        if (
-          drawingContext &&
-          typeof drawingContext.setLineDash === "function"
-        ) {
-          drawingContext.setLineDash([8, 6]);
-        }
-
-        line(
-          fromPixel[0],
-          fromPixel[1],
-          toPixel[0],
-          toPixel[1]
-        );
-
-        if (
-          drawingContext &&
-          typeof drawingContext.setLineDash === "function"
-        ) {
-          drawingContext.setLineDash([]);
-        }
-
-        pop();
+// Read-only preview: never assign to the solver's nodes, edges or polygon.
+function createStreetPreview(map, driveLayer, driveSource, el) {
+  const roads = new ol.source.Vector({wrapX:false});
+  const overlay = new ol.layer.Vector({source:roads, zIndex:15});
+  map.addLayer(overlay);
+  el('blue').style.background = streetInk.run;
+  el('orange').style.background = streetInk.unrun;
+  let job = null, hasPreview = false;
+  function visible() {
+    overlay.setVisible(driveLayer.getVisible());
+    el('results').hidden = !hasPreview || !driveLayer.getVisible();
+  }
+  function clear() {
+    if (job) job.abort();
+    job = null;
+    hasPreview = false;
+    roads.clear();
+    el('list').replaceChildren();
+    el('fold').hidden = true;
+    el('scan').disabled = false;
+    el('scan').textContent = 'Find unrun streets';
+    el('reset').textContent = 'Clear preview';
+    visible();
+  }
+  function fold(collapsed) {
+    el('list').hidden = el('hint').hidden = collapsed;
+    el('fold').textContent = collapsed ? 'Show list' : 'Collapse';
+  }
+  function message(summary, hint = '') {
+    hasPreview = true;
+    el('summary').textContent = summary;
+    el('hint').textContent = hint;
+    fold(false);
+    visible();
+  }
+  el('reset').onclick = clear;
+  el('fold').onclick = () => fold(!el('list').hidden);
+  function lineStyle(color, width, zIndex) {
+    return new ol.style.Style({zIndex, stroke:new ol.style.Stroke({
+      color, width, lineCap:'round', lineJoin:'round'
+    })});
+  }
+  function display(lines, clusters, limits) {
+    const outline = new ol.Feature(ol.geom.Polygon.fromExtent(limits));
+    outline.setStyle(new ol.style.Style({stroke:new ol.style.Stroke({
+      color:'#475569', width:1.5, lineDash:[5,6]
+    })}));
+    roads.addFeature(outline);
+    const features = [];
+    for (const kind of ['run','unrun']) {
+      if (!lines[kind].length) continue;
+      const styles = [lineStyle('#ffffffed',streetInk.width+2,0),
+        lineStyle(streetInk[kind],streetInk.width,kind === 'run' ? 1 : 2)];
+      // Index small groups of segments for zoomed-in rendering.
+      for (let i=0; i<lines[kind].length; i+=16) {
+        const feature = new ol.Feature(new ol.geom.MultiLineString(lines[kind].slice(i,i+16)));
+        feature.setStyle(styles);
+        features.push(feature);
       }
     }
+    roads.addFeatures(features);
+    clusters.forEach((group,i) => {
+      const number = String(i+1);
+      const pin = new ol.Feature(new ol.geom.Point(group.point));
+      pin.setStyle(new ol.style.Style({zIndex:4, image:new ol.style.Circle({
+        radius:12,fill:new ol.style.Fill({color:'#172b40'}),
+        stroke:new ol.style.Stroke({color:'#fff',width:2})
+      }),text:new ol.style.Text({text:number,font:'bold 13px sans-serif',fill:new ol.style.Fill({color:'#fff'})})}));
+      roads.addFeature(pin);
+      const button = document.createElement('button');
+      const label = document.createElement('span'), miles = document.createElement('b');
+      label.textContent = number + '. ' + group.name;
+      miles.textContent = (group.meters/1609.344).toFixed(1) + ' mi';
+      button.append(label,miles);
+      button.onclick = () => {
+        fold(true);
+        map.getView().fit(group.extent,{padding:[95,55,50,55],maxZoom:17});
+      };
+      el('list').append(button);
+    });
+    const total = lines.unrun.length + lines.run.length;
+    message(!total ? 'No eligible streets here.' : !lines.unrun.length ?
+      'All matched streets here have been run.' : clusters.length ?
+      'Most unrun miles in the scanned area' : 'Only short or isolated unrun streets here.',
+      'Inside the drive boundary and dashed scan box. Ranked by estimated unrun street miles per 1 km square, not route length. Pan and scan again to explore.');
+    el('fold').hidden = !clusters.length;
+    el('scan').textContent = 'Scan this view';
+    map.getView().fit(limits,{padding:[70,28,36,28],maxZoom:16});
+  }
 
-    const isUntraveled =
-      !isOptionalConnector &&
-      lifeMapLoaded &&
-      e.traveled === false;
-
-    // Normal traveled roads retain their usual appearance.
-    if (!isOptionalConnector && !isUntraveled) {
-      e.show();
+  async function scan() {
+    if (job) return;
+    clear();
+    if (mode !== choosemapmode || roadAreaDrawInteraction) {
+      return message('Finish drawing or restart before scanning.');
     }
-
-    if (isUntraveled) {
-      const fromCoord =
-        ol.proj.fromLonLat([
-          e.from.lon,
-          e.from.lat
-        ]);
-
-      const toCoord =
-        ol.proj.fromLonLat([
-          e.to.lon,
-          e.to.lat
-        ]);
-
-      const fromPixel =
-        openlayersmap.getPixelFromCoordinate(
-          fromCoord
-        );
-
-      const toPixel =
-        openlayersmap.getPixelFromCoordinate(
-          toCoord
-        );
-
-      if (fromPixel && toPixel) {
-        push();
-        colorMode(RGB);
-        stroke(0, 230, 255, 115);
-        strokeWeight(6);
-        noFill();
-
-        line(
-          fromPixel[0],
-          fromPixel[1],
-          toPixel[0],
-          toPixel[1]
-        );
-
-        pop();
+    if (!lifeMapLoaded || !lifeMapVisitedCells.size) {
+      return message('Run history not ready.', 'Try again shortly. If this persists, reload the page.');
+    }
+    const polygons = driveSource.getFeatures().map(f=>f.getGeometry())
+      .filter(g=>['Polygon','MultiPolygon'].includes(g.getType()));
+    if (!polygons.length) return message('Show a drive area first.');
+    const view = map.getView(), center = view.getCenter();
+    const scale = ol.proj.getPointResolution(view.getProjection(),1,center,'m');
+    const half = 3000 / scale;
+    const limits = ol.extent.getIntersection(view.calculateExtent(map.getSize()),
+      [center[0]-half,center[1]-half,center[0]+half,center[1]+half]);
+    if (!polygons.some(p=>p.intersectsExtent(limits))) {
+      return message('Pan inside the shaded drive area and scan again.');
+    }
+    const [w,s,e,n] = ol.proj.transformExtent(limits,'EPSG:3857','EPSG:4326');
+    const hosts = ['https://overpass.private.coffee/api/interpreter',
+      'https://maps.vk.com/osm/tools/overpass/api/interpreter'];
+    if (s>=24 && n<=50 && w>=-125 && e<=-66) hosts.unshift('https://ovp.dresel.systems/api-na/interpreter');
+    const query = '[out:json][timeout:24];way('+[s,w,n,e].join(',')+')'+namedRoadFilter+'out geom;';
+    const controller = new AbortController();
+    job = controller;
+    el('scan').disabled = true;
+    el('reset').textContent = 'Cancel';
+    message('Checking streets within your drive time…','Scanning up to 6 × 6 km around the center of the map.');
+    try {
+      let ways;
+      for (const host of hosts) {
+        if (job !== controller) return;
+        const attempt = new AbortController();
+        const abort = () => attempt.abort();
+        controller.signal.addEventListener('abort',abort);
+        const timer = setTimeout(abort,30000);
+        try {
+          const response = await fetch(host,{method:'POST',signal:attempt.signal,
+            body:new URLSearchParams({data:query})});
+          if (!response.ok) continue;
+          const data = await response.json();
+          if (!data.remark && Array.isArray(data.elements)) { ways=data.elements; break; }
+        } catch { /* Try the next host unless canceled. */ }
+        finally {clearTimeout(timer);controller.signal.removeEventListener('abort',abort);}
       }
-    }
-
-    // Preserve trimming behavior for every edge type.
-    if (
-      mode === trimmodemode &&
-      !mapPanZoomMode
-    ) {
-      const d =
-        e.distanceToPoint(mouseX, mouseY);
-
-      if (d < closestedgetomousedist) {
-        closestedgetomousedist = d;
-        closestedgetomouse = i;
+      if (job !== controller) return;
+      if (!ways) return message('Street data unavailable. Try scanning again.');
+      message('Comparing streets with your run history…');
+      const lines = {run:[], unrun:[]}, groups = new Map(), seen = new Set();
+      const cellSize = 1000 / scale;
+      let lastYield = performance.now();
+      for (const way of ways) {
+        if (job !== controller) return;
+        if (performance.now()-lastYield > 18) {
+          await new Promise(resolve=>setTimeout(resolve,0));
+          if (job !== controller) return;
+          lastYield = performance.now();
+        }
+        if (!way.tags?.name || !way.geometry || !way.nodes) continue;
+        for (let i=1;i<way.geometry.length;i++) {
+          const from = way.geometry[i-1], to = way.geometry[i];
+          if (!from || !to) continue;
+          const id = nodeKey(way.nodes[i-1],way.nodes[i]);
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          const a = ol.proj.fromLonLat([from.lon,from.lat]), b = ol.proj.fromLonLat([to.lon,to.lat]);
+          if (!ol.extent.intersectsSegment(limits,a,b)) continue;
+          const distance = ol.sphere.getDistance([from.lon,from.lat],[to.lon,to.lat]);
+          if (!(distance>0)) continue;
+          const kind = isLifeMapEdgeVisited({from,to,distance}) ? 'run' : 'unrun';
+          const steps = Math.ceil(distance/12);
+          const point = t => [a[0]+t*(b[0]-a[0]), a[1]+t*(b[1]-a[1])];
+          const inside = pt => ol.extent.containsCoordinate(limits,pt) &&
+            polygons.some(p=>p.intersectsCoordinate(pt));
+          // Sample short sections, rather than counting an entire long street
+          // because one end crosses the drive boundary. Respect polygon holes.
+          let section = null;
+          for (let j=0;j<steps;j++) {
+            const mid = point((j+.5)/steps);
+            if (!inside(mid)) { section = null; continue; }
+            let left=point(j/steps), right=point((j+1)/steps);
+            if (!inside(left)) left=mid;
+            if (!inside(right)) right=mid;
+            if (left===right) { section = null; continue; }
+            // Adjacent samples on the same straight segment share one stroke.
+            if (section && left!==mid) section[1] = right;
+            else { section = [left,right]; lines[kind].push(section); }
+            if (right===mid) section = null;
+            if (kind==='run') continue;
+            const key = mid.map(v=>Math.floor(v/cellSize)).join(',');
+            if (!groups.has(key)) groups.set(key,{meters:0, names:new Map(), extent:ol.extent.createEmpty()});
+            const group = groups.get(key);
+            const length = distance/steps * ((left===mid || right===mid) ? .5 : 1);
+            group.meters+=length;
+            ol.extent.extendCoordinate(group.extent,mid);
+            const name = way.tags.name;
+            const count = (group.names.get(name)||0)+length;
+            group.names.set(name,count);
+            if (count > (group.longest||0)) Object.assign(group,{name,point:mid,longest:count});
+          }
+        }
+      }
+      const clusters = [...groups.values()].filter(g=>g.names.size>=2 && g.meters>=400)
+        .sort((a,b)=>b.meters-a.meters).slice(0,5);
+      if (job === controller) display(lines,clusters,limits);
+    } catch (error) {
+      if (job === controller) {
+        console.warn('Street preview failed',error);
+        message('Could not build the preview. Try a smaller view.');
+      }
+    } finally {
+      if (job===controller) {
+        job=null;
+        el('scan').disabled=false;
+        el('reset').textContent='Clear preview';
       }
     }
   }
+  el('scan').onclick=scan;
+  return {clear,visible,beforePlanning(button) {
+    if (button === 'ingest-btn' || job) clear();
+    else if (button === 'draw-area-btn' && hasPreview) fold(true);
+  }};
+}
+
+function showEdges() {
+  let nearest = Infinity;
+  const ctx = drawingContext;
+  const groups = { run: [], unrun: [], unknown: [], path: [] };
+  const positions = new Map();
+  function pixel(node) {
+    if (!positions.has(node)) {
+      positions.set(node, openlayersmap.getPixelFromCoordinate(ol.proj.fromLonLat([node.lon, node.lat])));
+    }
+    return positions.get(node);
+  }
+  edges.forEach((e, i) => {
+    const a = pixel(e.from), b = pixel(e.to);
+    const kind = e.isOptionalConnector ? 'path' :
+      (!lifeMapLoaded || typeof e.traveled !== 'boolean') ? 'unknown' : e.traveled ? 'run' : 'unrun';
+    if (a && b) groups[kind].push([a,b]);
+    if (mode === trimmodemode && !mapPanZoomMode) {
+      const d = e.distanceToPoint(mouseX, mouseY);
+      if (d < nearest) { nearest = d; closestedgetomouse = i; }
+    }
+  });
+  ctx.save();
+  ctx.lineCap = ctx.lineJoin = 'round';
+  function paint(segments, color, weight, dash = []) {
+    if (!segments.length) return;
+    ctx.setLineDash(dash);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = weight;
+    ctx.beginPath();
+    for (const [a,b] of segments) {
+      ctx.moveTo(a[0],a[1]);
+      ctx.lineTo(b[0],b[1]);
+    }
+    ctx.stroke();
+  }
+  paint(groups.path, '#059669', 3, [6,6]);
+  const roads = ['unknown','run','unrun'];
+  for (const group of roads) paint(groups[group], 'rgba(255,255,255,.92)', streetInk.width + 2);
+  for (const group of roads) paint(groups[group], streetInk[group], streetInk.width);
+  ctx.restore();
 }
 
 
@@ -4752,5 +4862,3 @@ function getPathEdges(a, b) {
   path.reverse();
   return path;
 }
-
-

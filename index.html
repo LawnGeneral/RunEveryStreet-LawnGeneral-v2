@@ -285,6 +285,22 @@
       color:#182434; padding:3px 6px; font-size:11px; border-radius:4px;}
     #drive #dt-credit a {color:inherit;}
     #drive [hidden] {display:none!important;}
+    #drive #dt-scan {background:#913d10; border-color:#ec8741; font-weight:650; font-size:13px;}
+    #dt-results {background:#132131; color:#f8fafc; width:min(278px,calc(100vw - 24px));
+      box-sizing:border-box; margin:7px 0 0 auto; padding:12px; text-align:left;
+      border-radius:10px; box-shadow:0 3px 14px #0003; font-size:13px;
+      max-height:calc(100dvh - 158px); overflow:auto;}
+    #dt-box:not([hidden]) ~ #dt-results {display:none;}
+    #drive #dt-results button {font-size:13px; min-height:28px; padding:5px 8px;}
+    #drive #dt-list button {display:flex; width:100%; justify-content:space-between; align-items:center;
+      gap:5px; margin:4px 0; text-align:left;}
+    #dt-list span {white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+    #dt-list b {white-space:nowrap; color:#ffc08c;}
+    #dt-summary {margin:4px 0 8px;}
+    #dt-results i {display:inline-block; width:22px; height:4px; border-radius:4px; vertical-align:middle; margin-right:5px;}
+    #dt-results strong {margin-right:12px;}
+    #dt-actions {display:flex; justify-content:flex-end; gap:6px; margin-top:8px;}
+    @media(max-width:480px){#drive #dt-open,#drive #dt-scan{padding:6px; font-size:11px;}}
   </style>
 </head>
 
@@ -329,11 +345,12 @@
 
   <div id="ol-map"></div>
 
- <script src="sketch.js?v=20260815-6"></script>
+ <script src="sketch.js?v=20261221-streets"></script>
   <script src="Edge.js"></script>
   <script src="Node.js"></script>
  <script src="Route.js?v=20260815-1"></script>
   <aside id="drive" aria-label="Drive time">
+    <button id="dt-scan" hidden>Find unrun streets</button>
     <button id="dt-open" aria-controls="dt-box" aria-expanded="false">DRIVE TIME</button>
     <div id="dt-box" hidden>
       <strong>Drive from</strong>
@@ -370,6 +387,16 @@
       <small>Estimated driving time, not live traffic. Use DRAW AREA separately to select streets for a run.</small>
       <p id="dt-status" role="status"></p>
     </div>
+    <div id="dt-results" hidden>
+      <div><strong><i id="dt-blue"></i>Already run</strong><strong><i id="dt-orange"></i>Unrun</strong></div>
+      <div id="dt-summary" role="status"></div>
+      <div id="dt-list"></div>
+      <small id="dt-hint"></small>
+      <div id="dt-actions">
+        <button id="dt-fold" hidden>Collapse</button>
+        <button id="dt-reset">Clear preview</button>
+      </div>
+    </div>
     <div id="dt-credit" hidden><span id="dt-caption"></span> · © <a href="https://openrouteservice.org/" target="_blank" rel="noopener">openrouteservice.org by HeiGIT</a> | Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></div>
   </aside>
   <script>
@@ -387,6 +414,7 @@
     map.addLayer(layer);
     let origin = null, areaMinutes = 0, pending = null, picking = false, generation = 0;
     const status = msg => { el('status').textContent = msg; };
+    const preview = createStreetPreview(map, layer, source, el);
     // Keep just the personal key, never the user's location or drive area.
     // A non-exportable wrapping key protects against plaintext storage;
     // scripts running on this origin still have access, so saving is opt-in.
@@ -450,6 +478,7 @@
       el('toggle').hidden = !areaMinutes;
       el('toggle').textContent = active ? 'Hide area' : 'Show area';
       el('credit').hidden = !active;
+      el('scan').hidden = !active || mode !== choosemapmode || picking || !el('box').hidden;
       el('caption').textContent = areaMinutes + ' min drive';
       el('show').disabled = !!pending || keyBusy;
       el('forget').disabled = keyBusy;
@@ -466,6 +495,7 @@
       update();
     }
     function setOrigin(point) {
+      preview.clear();
       cancel();
       source.clear();
       origin = point;
@@ -515,12 +545,13 @@
         if (token === generation) status('Location unavailable. Drop a pin instead.');
       }, {timeout:10000, enableHighAccuracy:true});
     };
-    el('toggle').onclick = () => { layer.setVisible(!layer.getVisible()); update(); };
+    el('toggle').onclick = () => { layer.setVisible(!layer.getVisible()); preview.visible(); update(); };
     el('clear').onclick = () => setOrigin(null);
     el('time').onchange = () => setOrigin(origin);
     el('key').oninput = () => { if (pending) { cancel(); status(''); } };
-    document.querySelector('.header-bar').addEventListener('click', () => {
+    document.querySelector('.header-bar').addEventListener('click', event => {
       cancel(); status(''); panel(false);
+      preview.beforePlanning(event.target.id);
     }, true);
     for (const event of ['keydown','keyup','keypress','mousedown','mouseup','touchstart','touchend']) {
       document.getElementById('drive').addEventListener(event, e => {
@@ -571,6 +602,7 @@
         }).filter(f => ['Polygon','MultiPolygon'].includes(f.getGeometry()?.getType()) &&
           f.getGeometry().getExtent().every(Number.isFinite));
         if (!polygons.length) return status('No drive area returned. Try a pin on a nearby road.');
+        preview.clear();
         source.clear();
         source.addFeatures(polygons);
         source.addFeature(new ol.Feature(new ol.geom.Point(ol.proj.fromLonLat(origin))));
