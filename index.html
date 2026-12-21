@@ -272,6 +272,11 @@
     #drive .dt-row > * {flex:1;}
     #drive label {display:block; font-weight:600; font-size:13px;}
     #drive #dt-key {width:100%; margin:6px 0;}
+    #drive #dt-save-row {display:flex; align-items:center; gap:7px; margin:3px 0 7px; cursor:pointer;}
+    #drive #dt-save {margin:0; min-height:0; width:16px; height:16px; accent-color:#0d9488;}
+    #dt-saved {display:flex; align-items:center; justify-content:space-between;
+      gap:8px; color:#99f6e4; font-size:13px; margin:8px 0;}
+    #drive #dt-key-note {color:#fcdba5; margin-top:4px;}
     #drive #dt-show {background:#0f766e; border-color:#2dd4bf; width:100%; font-weight:650;}
     #drive small {display:block; color:#c2cfdf; font-size:12px;}
     #drive a {color:#99e7ff;}
@@ -343,13 +348,21 @@
           <option value="5">5 minutes</option><option value="10">10 minutes</option>
           <option value="15">15 minutes</option><option value="20">20 minutes</option>
           <option value="25">25 minutes</option><option value="30" selected>30 minutes</option>
-          <option value="45">45 minutes</option><option value="60">60 minutes</option>
+          <option value="35">35 minutes</option><option value="40">40 minutes</option>
+          <option value="45">45 minutes</option><option value="50">50 minutes</option>
+          <option value="55">55 minutes</option><option value="60">60 minutes</option>
         </select>
       </div>
-      <label for="dt-key">Your HeiGIT API key</label>
-      <input id="dt-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your own key here">
-      <small><a href="https://account.heigit.org/" target="_blank" rel="noopener noreferrer">Get your key</a> · This page doesn't save it.
-      Your key and origin go to HeiGIT when you request an estimate.</small>
+      <div id="dt-entry">
+        <label for="dt-key">Your HeiGIT API key</label>
+        <input id="dt-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your own key here">
+        <label id="dt-save-row"><input type="checkbox" id="dt-save">Remember on this device</label>
+        <small><a href="https://account.heigit.org/" target="_blank" rel="noopener noreferrer">Get your key</a> · Save only in a trusted browser. Site scripts can use saved keys.</small>
+      </div>
+      <div id="dt-saved" hidden><strong>✓ Key saved in this browser</strong>
+        <button type="button" id="dt-forget">Forget key</button></div>
+      <small id="dt-key-note" role="status"></small>
+      <small>Your key and origin go to HeiGIT when you request an estimate.</small>
       <div class="dt-row"><button id="dt-show">Show drive area</button></div>
       <div class="dt-row" id="dt-tools" hidden>
         <button id="dt-toggle">Hide area</button><button id="dt-clear">Clear</button>
@@ -374,6 +387,60 @@
     map.addLayer(layer);
     let origin = null, areaMinutes = 0, pending = null, picking = false, generation = 0;
     const status = msg => { el('status').textContent = msg; };
+    // Keep just the personal key, never the user's location or drive area.
+    // A non-exportable wrapping key protects against plaintext storage;
+    // scripts running on this origin still have access, so saving is opt-in.
+    let saved = false, keyBusy = false;
+    function keyView(exists, message = '') {
+      saved = exists;
+      el('entry').hidden = saved;
+      el('saved').hidden = !saved;
+      el('key-note').textContent = message;
+      el('save').checked = false;
+      el('key').value = '';
+    }
+    async function keyRecord(action, value) {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('RunEveryStreet.driveTime', 1);
+        request.onupgradeneeded = () => request.result.createObjectStore('keys');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = request.onblocked = () => reject(new Error('Storage unavailable'));
+      });
+      try {
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction('keys', action === 'read' ? 'readonly' : 'readwrite');
+          const store = tx.objectStore('keys');
+          const op = action === 'read' ? store.get('heigit') :
+            action === 'save' ? store.put(value, 'heigit') : store.delete('heigit');
+          tx.oncomplete = () => resolve(op.result);
+          tx.onabort = () => reject(tx.error);
+        });
+      } finally { db.close(); }
+    }
+    async function rememberKey(text) {
+      const secret = await crypto.subtle.generateKey({name:'AES-GCM',length:256}, false, ['encrypt','decrypt']);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const data = await crypto.subtle.encrypt({name:'AES-GCM',iv}, secret, new TextEncoder().encode(text));
+      await keyRecord('save', {secret,iv,data});
+    }
+    async function readKey() {
+      const {secret,iv,data} = await keyRecord('read');
+      const plain = await crypto.subtle.decrypt({name:'AES-GCM',iv},secret,data);
+      return new TextDecoder().decode(plain);
+    }
+    el('forget').onclick = async () => {
+      if (keyBusy) return;
+      cancel();
+      keyBusy = true;
+      update();
+      try {
+        await keyRecord('forget');
+        keyView(false, 'Saved key removed.');
+        status('');
+      } catch {
+        el('key-note').textContent = 'Could not remove the saved key. Check site storage permissions.';
+      } finally { keyBusy = false; update(); }
+    };
     function update() {
       const active = areaMinutes && layer.getVisible();
       el('open').textContent = picking ? 'CLICK MAP · CANCEL' :
@@ -384,7 +451,8 @@
       el('toggle').textContent = active ? 'Hide area' : 'Show area';
       el('credit').hidden = !active;
       el('caption').textContent = areaMinutes + ' min drive';
-      el('show').disabled = !!pending;
+      el('show').disabled = !!pending || keyBusy;
+      el('forget').disabled = keyBusy;
     }
     function cancel() {
       generation++;
@@ -465,8 +533,8 @@
     });
     el('show').onclick = async () => {
       if (!origin) return status('Choose My location or Drop a pin first.');
-      const key = el('key').value.trim();
-      if (!key) { status('Enter your personal HeiGIT key first.'); el('key').focus(); return; }
+      let key = el('key').value.trim();
+      if (!saved && !key) { status('Enter your personal HeiGIT key first.'); el('key').focus(); return; }
       cancel();
       const minutes = Number(el('time').value);
       const controller = new AbortController();
@@ -475,6 +543,14 @@
       status('Calculating the ' + minutes + '-minute drive…');
       update();
       try {
+        if (saved) {
+          try { key = await readKey(); }
+          catch {
+            if (pending === controller) keyView(false, 'Saved key unavailable. Paste your key again.');
+            return;
+          }
+          if (pending !== controller) return;
+        }
         const response = await fetch('https://api.heigit.org/openrouteservice/v2/isochrones/driving-car', {
           method:'POST', redirect:'error', credentials:'omit', signal:controller.signal,
           headers:{Authorization:key, 'Content-Type':'application/json'},
@@ -500,7 +576,20 @@
         source.addFeature(new ol.Feature(new ol.geom.Point(ol.proj.fromLonLat(origin))));
         layer.setVisible(true);
         areaMinutes = minutes;
-        panel(false);
+        let closePanel = true;
+        if (!saved && el('save').checked) {
+          keyBusy = true;
+          update();
+          try {
+            await rememberKey(key);
+            keyView(true);
+          } catch {
+            el('key-note').textContent = 'Area loaded, but your browser could not save the key.';
+            closePanel = false;
+          } finally { keyBusy = false; update(); }
+        }
+        if (pending !== controller) return;
+        if (closePanel) panel(false);
         map.getView().fit(source.getExtent(), {padding:[66,30,40,30],maxZoom:16});
         status('Shaded area: about ' + minutes + ' minutes by car.');
       } catch (err) {
@@ -511,7 +600,19 @@
         if (pending === controller) { pending = null; update(); }
       }
     };
+    keyBusy = true;
+    el('key').disabled = true;
     update();
+    keyRecord('read').then(record => {
+      if (record) keyView(true);
+    }).catch(() => {
+      el('save-row').hidden = true;
+      el('key-note').textContent = 'Storage blocked. You can still use a key for this visit.';
+    }).finally(() => {
+      keyBusy = false;
+      el('key').disabled = false;
+      update();
+    });
   })();
   </script>
 </body>
