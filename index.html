@@ -253,6 +253,33 @@
     .ol-attribution {
       display: none !important;
     }
+    #drive {position:fixed; top:52px; right:12px; z-index:1001;
+      font:14px/1.4 system-ui,sans-serif; text-align:right; color:#f8fafc;}
+    #drive button, #drive input, #drive select {font:inherit; color:inherit;
+      box-sizing:border-box; background:#253548; border:1px solid #536578;
+      border-radius:7px; padding:8px 10px; min-height:36px;}
+    #drive button, #drive select {cursor:pointer;}
+    #drive button:hover {background:#354c62;}
+    #drive button:disabled {opacity:.55; cursor:wait;}
+    #drive :focus-visible {outline:2px solid #7dd3fc; outline-offset:2px;}
+    #drive #dt-open {background:#152738; font-size:12px; font-weight:700;
+      box-shadow:0 2px 8px #0003; border-color:#57839b; letter-spacing:.04em;}
+    #dt-box {margin-top:6px; padding:16px; width:min(306px,calc(100vw - 24px));
+      box-sizing:border-box; max-height:calc(100dvh - 112px); overflow:auto;
+      border:1px solid #475569; background:#132131; text-align:left;
+      box-shadow:0 5px 24px #0004; border-radius:12px;}
+    #drive .dt-row {display:flex; gap:8px; align-items:center; margin:8px 0;}
+    #drive .dt-row > * {flex:1;}
+    #drive label {display:block; font-weight:600; font-size:13px;}
+    #drive #dt-key {width:100%; margin:6px 0;}
+    #drive #dt-show {background:#0f766e; border-color:#2dd4bf; width:100%; font-weight:650;}
+    #drive small {display:block; color:#c2cfdf; font-size:12px;}
+    #drive a {color:#99e7ff;}
+    #dt-status {margin:10px 0 0; color:#b6edff; font-size:13px;}
+    #dt-credit {position:fixed; right:4px; bottom:4px; background:#fff;
+      color:#182434; padding:3px 6px; font-size:11px; border-radius:4px;}
+    #drive #dt-credit a {color:inherit;}
+    #drive [hidden] {display:none!important;}
   </style>
 </head>
 
@@ -301,5 +328,191 @@
   <script src="Edge.js"></script>
   <script src="Node.js"></script>
  <script src="Route.js?v=20260815-1"></script>
+  <aside id="drive" aria-label="Drive time">
+    <button id="dt-open" aria-controls="dt-box" aria-expanded="false">DRIVE TIME</button>
+    <div id="dt-box" hidden>
+      <strong>Drive from</strong>
+      <div class="dt-row">
+        <button id="dt-here">My location</button>
+        <button id="dt-pick">Drop a pin</button>
+      </div>
+      <small id="dt-origin">Choose a starting point above.</small>
+      <div class="dt-row">
+        <label for="dt-time">Drive limit</label>
+        <select id="dt-time">
+          <option value="5">5 minutes</option><option value="10">10 minutes</option>
+          <option value="15">15 minutes</option><option value="20">20 minutes</option>
+          <option value="25">25 minutes</option><option value="30" selected>30 minutes</option>
+          <option value="45">45 minutes</option><option value="60">60 minutes</option>
+        </select>
+      </div>
+      <label for="dt-key">Your HeiGIT API key</label>
+      <input id="dt-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your own key here">
+      <small><a href="https://account.heigit.org/" target="_blank" rel="noopener noreferrer">Get your key</a> · This page doesn't save it.
+      Your key and origin go to HeiGIT when you request an estimate.</small>
+      <div class="dt-row"><button id="dt-show">Show drive area</button></div>
+      <div class="dt-row" id="dt-tools" hidden>
+        <button id="dt-toggle">Hide area</button><button id="dt-clear">Clear</button>
+      </div>
+      <small>Estimated driving time, not live traffic. Use DRAW AREA separately to select streets for a run.</small>
+      <p id="dt-status" role="status"></p>
+    </div>
+    <div id="dt-credit" hidden><span id="dt-caption"></span> · © <a href="https://openrouteservice.org/" target="_blank" rel="noopener">openrouteservice.org by HeiGIT</a> | Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></div>
+  </aside>
+  <script>
+  (() => {
+    const el = id => document.getElementById('dt-' + id);
+    const map = window.openlayersmap;
+    if (!map || !window.ol) { document.getElementById('drive').hidden = true; return; }
+    const source = new ol.source.Vector({wrapX:false});
+    const layer = new ol.layer.Vector({source, zIndex:12, style:new ol.style.Style({
+      fill:new ol.style.Fill({color:'rgba(13,148,136,0.14)'}),
+      stroke:new ol.style.Stroke({color:'#087b74',width:2.5}),
+      image:new ol.style.Circle({radius:7,fill:new ol.style.Fill({color:'#075985'}),
+        stroke:new ol.style.Stroke({color:'#fff',width:3})})
+    })});
+    map.addLayer(layer);
+    let origin = null, areaMinutes = 0, pending = null, picking = false, generation = 0;
+    const status = msg => { el('status').textContent = msg; };
+    function update() {
+      const active = areaMinutes && layer.getVisible();
+      el('open').textContent = picking ? 'CLICK MAP · CANCEL' :
+        (active ? 'DRIVE TIME · ' + areaMinutes + ' MIN' : 'DRIVE TIME');
+      el('open').setAttribute('aria-expanded', String(!el('box').hidden));
+      el('tools').hidden = !origin;
+      el('toggle').hidden = !areaMinutes;
+      el('toggle').textContent = active ? 'Hide area' : 'Show area';
+      el('credit').hidden = !active;
+      el('caption').textContent = areaMinutes + ' min drive';
+      el('show').disabled = !!pending;
+    }
+    function cancel() {
+      generation++;
+      if (pending) pending.abort();
+      pending = null;
+      if (picking) {
+        map.un('singleclick', pick);
+        map.getTargetElement().style.cursor = '';
+        picking = false;
+      }
+      update();
+    }
+    function setOrigin(point) {
+      cancel();
+      source.clear();
+      origin = point;
+      areaMinutes = 0;
+      layer.setVisible(true);
+      if (point) source.addFeature(new ol.Feature(new ol.geom.Point(ol.proj.fromLonLat(point))));
+      el('origin').textContent = point ? point[1].toFixed(5) + ', ' + point[0].toFixed(5) :
+        'Choose a starting point above.';
+      status('');
+      update();
+    }
+    function panel(open) {
+      el('box').hidden = !open;
+      update();
+    }
+    el('open').onclick = () => {
+      if (picking) { cancel(); status('Pin selection canceled.'); }
+      panel(el('box').hidden);
+    };
+    function pick(event) {
+      if (!picking) return;
+      const point = ol.proj.toLonLat(event.coordinate);
+      setOrigin(point);
+      panel(true);
+    }
+    el('pick').onclick = () => {
+      cancel();
+      if (roadAreaDrawInteraction || mode !== choosemapmode || !mapPanZoomMode) {
+        status('Pick a pin in PAN/ZOOM before loading roads. Finish drawing first.');
+        return;
+      }
+      picking = true;
+      map.getTargetElement().style.cursor = 'crosshair';
+      map.on('singleclick', pick);
+      panel(false);
+    };
+    el('here').onclick = () => {
+      cancel();
+      const token = generation;
+      if (!navigator.geolocation) return status('Location unavailable. Drop a pin instead.');
+      status('Locating you…');
+      navigator.geolocation.getCurrentPosition(({coords}) => {
+        if (token !== generation) return;
+        setOrigin([coords.longitude, coords.latitude]);
+        map.getView().setCenter(ol.proj.fromLonLat(origin));
+      }, () => {
+        if (token === generation) status('Location unavailable. Drop a pin instead.');
+      }, {timeout:10000, enableHighAccuracy:true});
+    };
+    el('toggle').onclick = () => { layer.setVisible(!layer.getVisible()); update(); };
+    el('clear').onclick = () => setOrigin(null);
+    el('time').onchange = () => setOrigin(origin);
+    el('key').oninput = () => { if (pending) { cancel(); status(''); } };
+    document.querySelector('.header-bar').addEventListener('click', () => {
+      cancel(); status(''); panel(false);
+    }, true);
+    for (const event of ['keydown','keyup','keypress','mousedown','mouseup','touchstart','touchend']) {
+      document.getElementById('drive').addEventListener(event, e => {
+        e.stopPropagation();
+        if (e.key === 'Escape') { cancel(); panel(false); }
+      });
+    }
+    document.addEventListener('keydown', e => {
+      if (picking && e.key === 'Escape') { cancel(); panel(true); }
+    });
+    el('show').onclick = async () => {
+      if (!origin) return status('Choose My location or Drop a pin first.');
+      const key = el('key').value.trim();
+      if (!key) { status('Enter your personal HeiGIT key first.'); el('key').focus(); return; }
+      cancel();
+      const minutes = Number(el('time').value);
+      const controller = new AbortController();
+      pending = controller;
+      const timer = setTimeout(() => controller.abort(), 30000);
+      status('Calculating the ' + minutes + '-minute drive…');
+      update();
+      try {
+        const response = await fetch('https://api.heigit.org/openrouteservice/v2/isochrones/driving-car', {
+          method:'POST', redirect:'error', credentials:'omit', signal:controller.signal,
+          headers:{Authorization:key, 'Content-Type':'application/json'},
+          body:JSON.stringify({locations:[origin], range_type:'time', range:[minutes * 60], location_type:'start'})
+        });
+        if (pending !== controller) return;
+        if (!response.ok) {
+          const errors = {401:'Check your HeiGIT key.',403:'Check your key and daily quota.',
+            429:'Too many requests. Wait a minute and try again.',
+            400:'Check the origin and try a pin on a drivable road.',
+            404:'No drive area found. Try a pin on a nearby road.'};
+          return status('Drive time (' + response.status + '): ' + (errors[response.status] || 'Service unavailable. Try again later.'));
+        }
+        const data = await response.json();
+        if (pending !== controller) return;
+        const polygons = new ol.format.GeoJSON().readFeatures(data, {
+          dataProjection:'EPSG:4326', featureProjection:map.getView().getProjection()
+        }).filter(f => ['Polygon','MultiPolygon'].includes(f.getGeometry()?.getType()) &&
+          f.getGeometry().getExtent().every(Number.isFinite));
+        if (!polygons.length) return status('No drive area returned. Try a pin on a nearby road.');
+        source.clear();
+        source.addFeatures(polygons);
+        source.addFeature(new ol.Feature(new ol.geom.Point(ol.proj.fromLonLat(origin))));
+        layer.setVisible(true);
+        areaMinutes = minutes;
+        panel(false);
+        map.getView().fit(source.getExtent(), {padding:[66,30,40,30],maxZoom:16});
+        status('Shaded area: about ' + minutes + ' minutes by car.');
+      } catch (err) {
+        if (pending === controller) status(controller.signal.aborted ?
+          'Drive time timed out. Try again.' : 'Could not load drive time. Check your connection and try again.');
+      } finally {
+        clearTimeout(timer);
+        if (pending === controller) { pending = null; update(); }
+      }
+    };
+    update();
+  })();
+  </script>
 </body>
 </html>
